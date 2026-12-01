@@ -15,6 +15,7 @@ const tracker = {
   keysIn: (text) =>
     [...(text ?? "").matchAll(/issue-(\d+)/g)].map((m) => `#${m[1]}`),
   labelOf: (k) => k,
+  viewMany: async () => new Map(),
 };
 const LIVE = fixtureSpaces({});
 

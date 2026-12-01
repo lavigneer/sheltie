@@ -51,6 +51,14 @@ test("view: a ticket, null for an unknown key, throws when Jira is down", async 
   fs.rmSync(`${process.env.HERDR_DEMO}/jira-down`);
 });
 
+test("viewMany: each key as view gives it; an unknown key is null", async () => {
+  const keys = [...(await T.list()).map((t) => t.key), "WEB-999"];
+  assert.ok(keys.length > 1);
+  const many = await T.viewMany(keys);
+  for (const k of keys) assert.deepEqual(many.get(k), await T.view(k), k);
+  assert.equal(many.get("WEB-999"), null);
+});
+
 test("list and keysIn", async () => {
   const keys = (await T.list()).map((t) => t.key);
   assert.ok(keys.includes("WEB-105") && keys.includes("PLAT-9"));

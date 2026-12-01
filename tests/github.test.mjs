@@ -41,6 +41,13 @@ test("view: an issue, null when there's none", async () => {
   assert.equal(await T.view("acme/web-app#999"), null);
 });
 
+test("viewMany: each issue as view gives it, in one query per repo", async () => {
+  const keys = ["acme/web-app#8", "acme/storage#5", "acme/web-app#999"];
+  const many = await T.viewMany(keys);
+  for (const k of keys) assert.deepEqual(many.get(k), await T.view(k), k);
+  assert.equal(many.get("acme/web-app#999"), null);
+});
+
 test("keysIn: branch part in its repo, #N, owner/repo#N", () => {
   assert.deepEqual(T.keysIn("issue-3-retry-backoff", "acme/Storage"), [
     "acme/storage#3",

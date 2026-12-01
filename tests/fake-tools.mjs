@@ -37,6 +37,11 @@ if (args[0] === "api" && args[1] === "graphql" && arg(/^q=(.*)$/s) !== undefined
     const branch = arg(new RegExp("^" + variable + "=(.*)$", "s"));
     repository[alias] = { nodes: st.prs?.[branch] ? [stamp(st.prs[branch])] : [] };
   }
+  // Issues (tracker-github.js issueNodes): an alias each, null for none.
+  for (const [, alias, number] of query.matchAll(/(i\\d+): issue\\(number: (\\d+)\\)/g)) {
+    const i = st.issues?.[number];
+    repository[alias] = i && { number: Number(number), title: i.title, state: i.state ?? "OPEN", labels: { nodes: [] }, closedByPullRequestsReferences: { nodes: [] } };
+  }
   out({ data: { repository } });
 } else if (args[0] === "pr" && args[1] === "checkout") {
   // Succeeds in place: the review worktree stays on its detached HEAD.

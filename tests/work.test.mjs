@@ -116,9 +116,9 @@ function fakeStore({ prs = {}, linked = {} } = {}) {
   });
   const trk = {
     ...tracker,
-    view: async (k) => {
+    viewMany: async (ks) => {
       calls.view++;
-      return { key: k };
+      return new Map(ks.map((k) => [k, { key: k }]));
     },
     linkedPRs: async (ks) => {
       calls.linked++;
@@ -128,6 +128,50 @@ function fakeStore({ prs = {}, linked = {} } = {}) {
   const keys = new Map([["#1", trk]]);
   return { store, keys, calls, tick: (ms) => (t += ms) };
 }
+
+// The due tickets are viewed in one call per tracker (viewMany), and a failed
+// call fails each of its keys (a failed lookup is never "no ticket").
+test("WorkStore.refresh: one viewMany per tracker; a failed one fails its keys", async () => {
+  const asked = [];
+  const trackerOf = (fail) => ({
+    ...tracker,
+    linkedPRs: async () => new Map(),
+    viewMany: async (ks) => {
+      asked.push(ks);
+      return new Map(
+        ks.map((k) => [k, fail ? new Error("gh unreachable") : { key: k }]),
+      );
+    },
+  });
+  const store = new WorkStore({
+    now: () => 0,
+    sources: {
+      repoState: async () => ({
+        worktrees: [],
+        branches: new Map(),
+        mainBranch: "main",
+        linked: [],
+      }),
+      prDetailsMany: perRef(async () => null),
+    },
+  });
+  const ok = trackerOf(false);
+  const down = trackerOf(true);
+  await store.refresh(
+    new Map([
+      ["#1", ok],
+      ["#2", ok],
+      ["#3", down],
+    ]),
+    { view: true },
+  );
+  assert.deepEqual(
+    asked.map((ks) => ks.sort()),
+    [["#1", "#2"], ["#3"]],
+  );
+  assert.equal(store.tickets.get("#1").state, "found");
+  assert.equal(store.tickets.get("#3").state, "failed");
+});
 
 test("WorkStore: looks up only what is due, by the freshness rules", async () => {
   const open = {

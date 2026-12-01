@@ -555,9 +555,10 @@ export class WorkStore {
   }
 
   // Looks up what is due (everything, when forced) for `keys` (key ->
-  // its tracker): with `view`, each ticket; the PRs its tracker links, then
-  // every PR of their work. onLinked gets the linked PRs before the PR
-  // lookups; onPR(ref, was, entry, asked) follows each PR lookup.
+  // its tracker): with `view`, each ticket (viewMany, one call per tracker);
+  // the PRs its tracker links, then every PR of their work. onLinked gets the
+  // linked PRs before the PR lookups; onPR(ref, was, entry, asked) follows each
+  // PR lookup.
   /**
    * @param {Map<string, import("./types.js").Tracker>} keys
    * @param {{ force?: boolean, view?: boolean, branches?: { repo: Repo, branch: string | null }[], onTicket?: (key: string) => void, onLinked?: (linked: Map<string, PRRef[]>) => void, onPR?: (ref: string, was: PR | null, entry: any, asked: number) => void }} [opts]
@@ -574,18 +575,29 @@ export class WorkStore {
     } = {},
   ) {
     const ks = [...keys.keys()];
-    const tickets = view
-      ? pool(
-          ks
-            .filter((k) => this.tickets.due(k, TICKET_MS, { force }))
-            .map((k) => async () => {
-              await this.tickets.refresh(k, () =>
-                /** @type {any} */ (keys.get(k)).view(k),
-              );
-              onTicket?.(k);
-            }),
-        )
-      : Promise.resolve();
+    // The due tickets, by tracker: one batched lookup per tracker (viewMany).
+    /** @type {Map<import("./types.js").Tracker, string[]>} */
+    const byView = new Map();
+    if (view)
+      for (const k of ks)
+        if (this.tickets.due(k, TICKET_MS, { force })) {
+          const t = /** @type {import("./types.js").Tracker} */ (keys.get(k));
+          byView.set(t, [...(byView.get(t) ?? []), k]);
+        }
+    const tickets = Promise.all(
+      [...byView].map(async ([t, group]) => {
+        const found = t.viewMany(group);
+        found.catch(() => {});
+        for (const k of group) {
+          await this.tickets.refresh(k, async () => {
+            const v = (await found).get(k) ?? null;
+            if (v instanceof Error) throw v;
+            return v;
+          });
+          onTicket?.(k);
+        }
+      }),
+    );
     const prs = (async () => {
       /** @type {Map<any, string[]>} */
       const byTracker = new Map();
