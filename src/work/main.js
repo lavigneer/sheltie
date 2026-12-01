@@ -62,8 +62,8 @@
 //                          rendered every WATCH_MS meanwhile, as nothing else
 //                          renders when Herdr opens the space
 // Git refreshes every 30 s and at once for a new space; PRs every 2 min (20 s
-// while CI runs or a merge is pending), tickets and their linked PRs every
-// 10 min (the rules live in work.js).
+// while their CI is pending), tickets and their linked PRs every 10 min (the
+// rules live in work.js).
 
 import { v_flex } from "gpui-base";
 import { View } from "gpui-kit";

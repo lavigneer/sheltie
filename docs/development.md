@@ -91,8 +91,11 @@ for. Measured on this repo: 10 full branch lookups cost 6 points, the same 10
 as probes (`probePRs`: number, updatedAt, state) cost 1, and 5 full lookups by
 number cost 1. So a PR is probed each poll (in batches of `PROBES_PER_QUERY`)
 and looked up in full only when its updatedAt changed, or every
-`PR_FULL_MS` regardless. Active PRs (checks running, auto-merge, approved:
-`prMaxAge`) are looked up in full as before.
+`PR_FULL_MS` regardless (the safety poll, about every 10 minutes). A PR whose
+CI is still pending (`prMaxAge`) is looked up in full every 20 s (the fast
+poll) and is never probed. A failed probe, or a PR whose last lookup failed,
+gets a full lookup on the next refresh, so a gap in change detection is
+closed at once.
 
 ## CI
 

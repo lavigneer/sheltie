@@ -252,8 +252,8 @@ export function joinWork(
 }
 
 // How often each source is asked again (WorkStore.refresh): PRs every 2 min,
-// 20 s while CI runs, a merge is pending or it may conflict; tickets and the
-// PRs their tracker links every 10 min; a failed lookup after a minute
+// 20 s while their CI is still pending (the fast poll); tickets and the PRs
+// their tracker links every 10 min; a failed lookup after a minute
 // (PR_MS and RETRY_MS: polling.js).
 export { PR_MS, RETRY_MS };
 export const ACTIVE_PR_MS = 20_000;
@@ -278,17 +278,13 @@ export const sweepOffset = (/** @type {string} */ path) => {
   return (h >>> 0) % SWEEP_MS;
 };
 
-// How long a PR's details stay fresh: shorter while something you'd wait for
-// may change soon (conflicts, or not known yet: CI starts soon after a fix).
+// How long a PR's details stay fresh: 20 s while its CI is still pending, so a
+// finished run shows at once; otherwise PR_MS. Only pending CI gets the fast
+// poll: other changes (approval, auto-merge, a conflict) reach the sidebar
+// through the probe (unchanged) or the safety poll (PR_FULL_MS).
 /** @param {PR | null | undefined} pr */
 export const prMaxAge = (pr) =>
-  pr?.state === "OPEN" &&
-  (pr.checks === "pending" ||
-    pr.autoMerge ||
-    pr.review === "APPROVED" ||
-    pr.mergeable !== "MERGEABLE")
-    ? ACTIVE_PR_MS
-    : PR_MS;
+  pr?.state === "OPEN" && pr.checks === "pending" ? ACTIVE_PR_MS : PR_MS;
 
 // The work on tickets, kept up to date: the one place that joins repo state,
 // tracker-linked PRs and PR details (joinWork) and decides what is due for a

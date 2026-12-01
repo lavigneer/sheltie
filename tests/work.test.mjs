@@ -238,6 +238,34 @@ test("WorkStore: an active PR, or a forced refresh, is never probed", async () =
   assert.deepEqual(probes, [], "forced: not probed");
 });
 
+test("WorkStore: only a PR whose CI is pending gets the 20 s poll; approved, auto-merge or conflicting ones are probed every PR_MS", async () => {
+  const base = {
+    ...pr(3, "issue-1"),
+    checks: "passed",
+    mergeable: "MERGEABLE",
+  };
+  for (const [label, change] of [
+    ["approved", { review: "APPROVED" }],
+    ["auto-merge", { autoMerge: true }],
+    ["conflicting", { mergeable: "CONFLICTING" }],
+  ]) {
+    const f = fakeStore({
+      prs: { "issue-1": { ...base, ...change, updatedAt: "t1" } },
+    });
+    const probes = [];
+    f.store.sources.prProbeMany = probeSource("t1", probes);
+    await f.store.scan([repo]);
+    await f.store.refresh(f.keys);
+    f.tick(ACTIVE_PR_MS + 1);
+    await f.store.refresh(f.keys);
+    assert.equal(f.calls.pr.length, 1, `${label}: not due at 20 s`);
+    f.tick(PR_MS - ACTIVE_PR_MS);
+    await f.store.refresh(f.keys);
+    assert.deepEqual(probes, [["issue-1"]], `${label}: probed at PR_MS`);
+    assert.equal(f.calls.pr.length, 1, `${label}: unchanged, not looked up`);
+  }
+});
+
 test("WorkStore: an active PR is due sooner; a failure is retried and keeps the value", async () => {
   const f = fakeStore({
     prs: { "issue-1": { ...pr(3, "issue-1"), checks: "pending" } },
