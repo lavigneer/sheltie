@@ -21,6 +21,7 @@
 import { appHome, exec, home } from "herdr";
 import { C } from "./config.js";
 import { errorMessage } from "./errors.js";
+import { pool } from "./lib.js";
 
 const PRICES_MS = 3_600_000;
 
@@ -220,19 +221,21 @@ ${reader.source}`,
       /** @type {any[]} */
       recs: [],
     }));
-  await Promise.all(
-    list
-      .filter((s) => s.changed)
-      .map(async (s) => {
-        const c = await exec("/bin/cat", [s.path]);
-        if (c.code !== 0)
-          throw new Error(`usage: ${(c.stderr ?? "").trim().split("\n")[0]}`);
-        s.recs = c.stdout
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line));
-      }),
-  );
+  // A few at a time: every spawn holds pipes, and one per changed log at once
+  // runs the process out of file descriptors (EMFILE) when many logs changed.
+  const changed = list.filter((s) => s.changed);
+  const cats = await pool(changed.map((s) => () => exec("/bin/cat", [s.path])));
+  changed.forEach((s, i) => {
+    const c = cats[i];
+    if (c?.code !== 0) {
+      const why = (c?.stderr ?? "").trim().split("\n")[0];
+      throw new Error(`usage: ${why || `could not read ${s.path}`}`);
+    }
+    s.recs = c.stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+  });
   return list;
 }
 
