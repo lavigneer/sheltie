@@ -25,22 +25,23 @@ state_jq() {
 }
 
 # state_set [jq options...] <filter>: change the state, one writer at a time.
-# The lock is a symlink whose target is the holder's pid (flock isn't on
-# macOS). `ln -s` creates it atomically with its pid, and fails while another
-# writer holds it. A waiter breaks the lock only once that pid is gone, so a
-# slow live writer is never cut off and its cleanup can't fail.
+# The write runs under flock(2) on $state.lock. flock(1) isn't on macOS, so
+# perl takes the lock, then execs bash, which keeps it (perl's $^F keeps the
+# fd across exec). The kernel drops the lock when the writer exits, however it
+# exits, so no stale lock can block a later writer, and no waiter ever removes
+# a lock that another writer holds. The lock file is never deleted: a waiter
+# could then lock a file nobody else is using.
 state_set() {
-  local tmp lock="$state.lock" holder
   need_state
-  until ln -s "$$" "$lock" 2>/dev/null; do
-    holder="$(readlink "$lock" 2>/dev/null || true)"
-    # A killed writer leaves its lock behind; its pid is then gone.
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -f "$lock"; fi
-    sleep 0.1
-  done
+  perl -MFcntl=:flock -e '$^F = 9; open(my $fh, ">>", shift) or die "lock: $!\n"; flock($fh, LOCK_EX) or die "flock: $!\n"; exec @ARGV or die "exec: $!\n"' \
+    "$state.lock" bash -c '. "$0"; state_write_locked "$@"' "${BASH_SOURCE[0]}" "$@"
+}
+
+# state_set's write, run while it holds the lock.
+state_write_locked() {
+  local tmp
   tmp="$(mktemp "$state.XXXXXX")"
   if jq "$@" "$state" >"$tmp"; then mv "$tmp" "$state"; else rm -f "$tmp"; fi
-  rm -f "$lock"
 }
 
 # A new CI run for the PR(s) matching <select filter>.
