@@ -17,8 +17,20 @@ issue='{key, fields: {summary, status: {name: .status}, components: (.components
 
 case "${1:-} ${2:-}" in
 "issue list")
-  # The default JQL lists unresolved tickets.
-  state_jq ".tickets | map(select(.status != \"Resolved\") | $issue)"
+  # The default JQL lists unresolved tickets. `key in (A, B)` (the Work
+  # sidebar's viewMany, tracker-jira.js) lists those keys, whatever their status.
+  jql=""
+  while [ $# -gt 0 ]; do
+    [ "$1" = "--jql" ] && jql="${2:-}"
+    shift
+  done
+  key_in='^key in \((.*)\)$'
+  if [[ $jql =~ $key_in ]]; then
+    keys="$(jq -cn --arg l "${BASH_REMATCH[1]}" '$l | split(", ")')"
+    state_jq --argjson keys "$keys" ".tickets | map(select(.key as \$k | \$keys | index(\$k) != null) | $issue)"
+  else
+    state_jq ".tickets | map(select(.status != \"Resolved\") | $issue)"
+  fi
   ;;
 "issue view")
   state_jq -e --arg key "${3:-}" ".tickets[] | select(.key == \$key) | $issue" ||

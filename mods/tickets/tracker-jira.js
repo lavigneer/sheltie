@@ -3,6 +3,9 @@
 
 import { firstLine, must, NOT_FOUND, pool, tool } from "./lib.js";
 
+// Keys looked up in one search (viewMany): jira-cli pages 100 at a time.
+export const KEYS_PER_SEARCH = 50;
+
 // A tracker using settings `s` (the global ones, or a repo's: config.js).
 /** @param {import("./config.js").Settings} s @returns {import("./types.js").Tracker} */
 export function create(s) {
@@ -40,6 +43,53 @@ export function create(s) {
       "jira issue list",
     );
     return JSON.parse(out || "[]").map(ticketOf);
+  }
+
+  // Each of `keys` as view(key) gives it, from one search per KEYS_PER_SEARCH
+  // keys (`key in (...)`): Map key -> ticket, null for none (a key the search
+  // doesn't return), or an Error for a failed search.
+  /** @param {string[]} keys @returns {Promise<Map<string, import("./types.js").TrackerTicket | Error | null>>} */
+  async function viewMany(keys) {
+    /** @type {Map<string, any>} */
+    const out = new Map();
+    /** @type {Promise<void>[]} */
+    const searches = [];
+    for (let at = 0; at < keys.length; at += KEYS_PER_SEARCH) {
+      const chunk = keys.slice(at, at + KEYS_PER_SEARCH);
+      searches.push(
+        (async () => {
+          try {
+            const r = await tool("jira", [
+              "issue",
+              "list",
+              "--raw",
+              "--jql",
+              `key in (${chunk.join(", ")})`,
+              "--paginate",
+              "0:100",
+            ]);
+            if (r.code !== 0)
+              throw new Error(
+                firstLine(r.stderr) ||
+                  firstLine(r.stdout) ||
+                  "jira issue list failed",
+              );
+            const found = new Map(
+              JSON.parse(r.stdout || "[]").map((/** @type {any} */ i) => [
+                i.key,
+                ticketOf(i),
+              ]),
+            );
+            for (const k of chunk) out.set(k, found.get(k) ?? null);
+          } catch (/** @type {any} */ e) {
+            for (const k of chunk)
+              out.set(k, NOT_FOUND.test(e.message) ? null : e);
+          }
+        })(),
+      );
+    }
+    await Promise.all(searches);
+    return new Map(keys.map((k) => [k, out.get(k)]));
   }
 
   /** @param {string} key */
@@ -175,6 +225,7 @@ export function create(s) {
     labelOf,
     keysIn,
     linkedPRs,
+    viewMany,
     suggest,
   };
 }

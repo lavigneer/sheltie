@@ -97,6 +97,9 @@
  * @property {(text: string | null, slug?: string | null) => string[]} keysIn
  *   keys a branch name or PR text (in repo slug) mentions
  * @property {(keys: string[], repos: Repo[]) => Promise<Map<string, PRRef[]>>} linkedPRs
+ * @property {(keys: string[]) => Promise<Map<string, TrackerTicket | Error | null>>} viewMany
+ *   view for many keys at once (a batched query): each key's ticket, null for none, an
+ *   Error for a failed lookup; a key that isn't a ticket is null
  * @property {(ticket: TrackerTicket) => { target: string, why: string }[]} suggest
  *   repos the tracker itself suggests
  */

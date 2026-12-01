@@ -289,6 +289,37 @@ esac`,
   assert.deepEqual(t.suggest({ repo: null }), []);
 });
 
+test("github viewMany: one query per repo; not found is null, a failed query fails its keys", async () => {
+  const t = gh();
+  reply(
+    "gh",
+    `case "$*" in
+  *name=b*) echo '{"data":{"repository":{"i0":{"number":1,"title":"One","state":"OPEN","labels":{"nodes":[{"name":"bug"}]}},"i1":null}}}';;
+  *name=c*) echo "HTTP 502" >&2; exit 1;;
+  *) echo '{"data":{"repository":null},"errors":[{"message":"Could not resolve to a Repository with the name a/x."}]}';;
+esac`,
+  );
+  const out = await t.viewMany(["a/b#1", "a/b#2", "a/c#3", "nonsense"]);
+  assert.equal(out.get("a/b#1").summary, "One");
+  assert.equal(out.get("a/b#1").status, "Open");
+  assert.deepEqual(out.get("a/b#1").labels, ["bug"]);
+  assert.equal(out.get("a/b#2"), null);
+  assert.equal(out.get("nonsense"), null);
+  assert.match(out.get("a/c#3").message, /HTTP 502/);
+  // One query per repo with a key that parses, not a call per issue.
+  assert.equal(logged("gh").length, 2);
+});
+
+test("github viewMany: a repo that's gone is none, not a failure", async () => {
+  const t = gh();
+  reply(
+    "gh",
+    `echo "Could not resolve to a Repository with the name a/b." >&2; exit 1`,
+  );
+  const out = await t.viewMany(["a/b#1"]);
+  assert.equal(out.get("a/b#1"), null);
+});
+
 // --- The Jira tracker ---------------------------------------------------------
 
 const jr = (settings = {}, more = {}) => {
@@ -393,4 +424,33 @@ test("jira linkedPRs: owners from repos and repo rules; none to ask, no search",
   assert.match(logged("gh")[0], /--owner o --owner rules$/);
   // Bare keys, not quoted: GitHub search returns nothing for quoted terms OR-ed.
   assert.match(logged("gh")[0], / WEB-1 OR WEB-2 /);
+});
+
+test("jira viewMany: one search per KEYS_PER_SEARCH keys; not returned is none, a failed search fails its keys", async () => {
+  const t = jr();
+  reply(
+    "jira",
+    `echo '[{"key":"WEB-1","fields":{"summary":"One","status":{"name":"To Do"}}}]'`,
+  );
+  const out = await t.viewMany(["WEB-1", "WEB-2"]);
+  assert.equal(out.get("WEB-1").summary, "One");
+  assert.equal(out.get("WEB-2"), null);
+  assert.deepEqual(logged("jira"), [
+    "issue list --raw --jql key in (WEB-1, WEB-2) --paginate 0:100",
+  ]);
+
+  const many = Array.from(
+    { length: jira.KEYS_PER_SEARCH + 1 },
+    (_, i) => `WEB-${i + 1}`,
+  );
+  reply("jira", "echo '[]'");
+  await t.viewMany(many);
+  // One search before, two for the KEYS_PER_SEARCH + 1 keys.
+  assert.equal(logged("jira").length, 3);
+
+  reply("jira", 'echo "401 unauthorized"; exit 1');
+  const failed = await t.viewMany(["WEB-1"]);
+  assert.equal(failed.get("WEB-1").message, "401 unauthorized");
+  reply("jira", 'echo "issue does not exist"; exit 1');
+  assert.equal((await t.viewMany(["WEB-1"])).get("WEB-1"), null);
 });

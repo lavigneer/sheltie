@@ -189,14 +189,18 @@ case "${1:-} ${2:-}" in
         # updatedAt: the node itself, encoded, so it changes whenever the PR
         # does (as GitHub'\''s does, for what the probe, prs.js probePRs, reads).
         | . + {updatedAt: ("demo-" + (tostring | @base64))} end;
-    # An issue (tracker-github.js linkedPRs): the PRs whose title or body
-    # close it, as in `issue view` above; null when there is no such issue.
-    def issue($n): if any($st.issues // [] | .[]; .repo == $repo and .number == $n)
-      then {closedByPullRequestsReferences: {nodes: [$prs[] | select(.repo == $repo
-          and ((.title // "") + " " + (.body // "")
-               | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?) #\($n)\\b")))
-          | {number, url: "https://github.com/\(.repo)/pull/\(.number)"}]}}
-      else null end;
+    # An issue (tracker-github.js issueNodes): its number, title, state and
+    # labels, and the PRs whose title or body close it, as in `issue view`
+    # above; null when there is no such issue.
+    def issue($n): ([$st.issues // [] | .[] | select(.repo == $repo and .number == $n)] | first) as $i
+      | if $i == null then null else {
+          number: $n, title: $i.title, state: ($i.state // "OPEN"),
+          labels: {nodes: ($i.labels // [] | map({name: .}))},
+          closedByPullRequestsReferences: {nodes: [$prs[] | select(.repo == $repo
+            and ((.title // "") + " " + (.body // "")
+                 | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?) #\($n)\\b")))
+            | {number, url: "https://github.com/\(.repo)/pull/\(.number)"}]}
+        } end;
     {data: {repository: ($ls | map({key: .alias, value: (if .kind == "issue" then issue(.ref | tonumber)
         else pick(.ref) | node end)}) | from_entries)},
      pulls: [$ls[] | select(.kind != "issue") | pick(.ref) | select(. != null and $heads["refs/heads/\(.branch)"])

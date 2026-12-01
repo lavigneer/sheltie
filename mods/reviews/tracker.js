@@ -12,6 +12,8 @@
 //   viewCommand(key)       a shell command that prints it (for the agent)
 //   labelOf(key)           short form for display
 //   keysIn(text, slug)     keys a branch name or PR text (in repo slug) mentions
+//   viewMany(keys)         view for many keys at once: Map key -> ticket, null
+//                          for none, or an Error for a failed lookup
 //   linkedPRs(keys, repos) PRs linked to each key: Map key -> [{ slug, number }]
 //   suggest(ticket)        repos the tracker itself suggests: [{ target, why }]
 

@@ -2,9 +2,9 @@
 // its branch part comes from C.github.ref ("issue-{number}" by default) and
 // new work goes to the issue's own repo unless repoRules say otherwise.
 
-import { fill, firstLine, must, NOT_FOUND, pool, tool } from "./lib.js";
+import { fill, firstLine, must, NOT_FOUND, tool } from "./lib.js";
 
-// Issues asked about in one GraphQL query (linkedPRs).
+// Issues asked about in one GraphQL query (linkedPRs, viewMany).
 export const ISSUES_PER_QUERY = 50;
 
 // A tracker using settings `s` (the global ones, or a repo's: config.js).
@@ -155,14 +155,14 @@ export function create(s) {
     return [...out];
   }
 
-  // PRs GitHub links to each issue (that close it): Map key -> [{ slug, number }].
-  // One GraphQL query per repo for up to ISSUES_PER_QUERY issues (an alias
-  // each), not a gh call per issue (#366: 2,000 issues were 2,000 calls). A
-  // failed query, or an issue that isn't there, gives no PRs.
-  /** @param {string[]} keys */
-  async function linkedPRs(keys) {
-    /** @type {Map<string, { slug: string, number: number }[]>} */
-    const out = new Map(keys.map((k) => [k, []]));
+  // One GraphQL query per repo for up to ISSUES_PER_QUERY of its issues (an
+  // alias each), not a gh call per issue (#366: 2,000 issues were 2,000 calls).
+  // `select` is each issue's selection. Map key -> the issue's answer: its node,
+  // null for none, or an Error for a failed query (a "not found" query is none).
+  /** @param {string[]} keys @param {string} select @returns {Promise<Map<string, any>>} */
+  async function issueNodes(keys, select) {
+    /** @type {Map<string, any>} */
+    const out = new Map();
     /** @type {Map<string, { key: string, number: number }[]>} */
     const bySlug = new Map();
     for (const key of keys) {
@@ -173,46 +173,100 @@ export function create(s) {
           { key, number: k.number },
         ]);
     }
-    /** @type {(() => Promise<void>)[]} */
-    const tasks = [];
+    /** @type {Promise<void>[]} */
+    const queries = [];
     for (const [slug, issues] of bySlug)
       for (let at = 0; at < issues.length; at += ISSUES_PER_QUERY) {
         const chunk = issues.slice(at, at + ISSUES_PER_QUERY);
-        tasks.push(async () => {
-          const [owner, repo] = slug.split("/");
-          const fields = chunk.map(
-            (c, i) =>
-              `i${i}: issue(number: ${c.number}) { closedByPullRequestsReferences(first: 20) { nodes { url } } }`,
-          );
-          const r = await tool("gh", [
-            "api",
-            "graphql",
-            "-F",
-            `owner=${owner}`,
-            "-F",
-            `name=${repo}`,
-            "-f",
-            `query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`,
-          ]);
-          /** @type {any} */
-          let body = null;
-          try {
-            body = JSON.parse(r.stdout);
-          } catch {}
-          const answers = body?.data?.repository ?? {};
-          chunk.forEach((c, i) => {
-            for (const p of answers[`i${i}`]?.closedByPullRequestsReferences
-              ?.nodes ?? []) {
-              const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(
-                p?.url ?? "",
-              );
-              if (m) out.get(c.key)?.push({ slug: m[1], number: Number(m[2]) });
+        queries.push(
+          (async () => {
+            const [owner, repo] = slug.split("/");
+            const fields = chunk.map(
+              (c, i) => `i${i}: issue(number: ${c.number}) { ${select} }`,
+            );
+            const r = await tool("gh", [
+              "api",
+              "graphql",
+              "-F",
+              `owner=${owner}`,
+              "-F",
+              `name=${repo}`,
+              "-f",
+              `query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`,
+            ]);
+            /** @type {any} */
+            let body = null;
+            try {
+              body = JSON.parse(r.stdout);
+            } catch {}
+            if (!body?.data?.repository) {
+              const why =
+                firstLine(r.stderr) ||
+                body?.errors?.[0]?.message ||
+                "gh api graphql failed";
+              for (const c of chunk)
+                out.set(c.key, NOT_FOUND.test(why) ? null : new Error(why));
+              return;
             }
-          });
-        });
+            chunk.forEach((c, i) => {
+              const alias = `i${i}`;
+              const err = body.errors?.find(
+                (/** @type {any} */ e) =>
+                  e.path?.[1] === alias && !NOT_FOUND.test(e.message),
+              );
+              out.set(
+                c.key,
+                err
+                  ? new Error(err.message)
+                  : (body.data.repository[alias] ?? null),
+              );
+            });
+          })(),
+        );
       }
-    await pool(tasks);
+    await Promise.all(queries);
     return out;
+  }
+
+  // PRs GitHub links to each issue (that close it): Map key -> [{ slug, number }].
+  // A failed query, or an issue that isn't there, gives no PRs.
+  /** @param {string[]} keys */
+  async function linkedPRs(keys) {
+    /** @type {Map<string, { slug: string, number: number }[]>} */
+    const out = new Map(keys.map((k) => [k, []]));
+    const found = await issueNodes(
+      keys,
+      "closedByPullRequestsReferences(first: 20) { nodes { url } }",
+    );
+    for (const [key, issue] of found) {
+      if (issue instanceof Error) continue;
+      for (const p of issue?.closedByPullRequestsReferences?.nodes ?? []) {
+        const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(p?.url ?? "");
+        if (m) out.get(key)?.push({ slug: m[1], number: Number(m[2]) });
+      }
+    }
+    return out;
+  }
+
+  // Each of `keys` as view(key) gives it, from one query per repo (issueNodes):
+  // Map key -> ticket, null for none, or an Error for a failed lookup.
+  /** @param {string[]} keys @returns {Promise<Map<string, import("./types.js").TrackerTicket | Error | null>>} */
+  async function viewMany(keys) {
+    const found = await issueNodes(
+      keys,
+      "number title state labels(first: 100) { nodes { name } }",
+    );
+    return new Map(
+      keys.map((key) => {
+        const issue = found.get(key) ?? null;
+        if (issue instanceof Error || !issue) return [key, issue];
+        const slug = /** @type {string} */ (parse(key)?.slug);
+        return [
+          key,
+          ticketOf({ ...issue, labels: issue.labels?.nodes ?? [] }, slug),
+        ];
+      }),
+    );
   }
 
   /** @param {{ repo: string | null }} ticket */
@@ -229,6 +283,7 @@ export function create(s) {
     viewCommand,
     keysIn,
     linkedPRs,
+    viewMany,
     suggest,
   };
 }

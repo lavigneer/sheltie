@@ -23,10 +23,10 @@ const PRS = SIZES.repos * (SIZES.worktrees / 2); // every other worktree
 // and jq): a call that grew with the state's size per PR would blow them.
 const CALL_MS = 3_000;
 const LOAD_MS = 60_000;
-// The Work sidebar's lookups still view each worktree's ticket with its own gh
-// call (tracker.view, 1,000 here: ~65 s against the fake). Until those are
-// batched as linkedPRs is (#382), this guards only against it getting worse.
-const WORK_LOOKUPS_MS = 180_000;
+// The Work sidebar's lookups view each ticket in one query per repo
+// (tracker.viewMany, #382; one gh call each per ticket took ~65 s here). About
+// 19 s now: this budget is about 3x that.
+const WORK_LOOKUPS_MS = 60_000;
 
 /** @type {Record<string, number>} */
 const took = {};
