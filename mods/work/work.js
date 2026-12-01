@@ -5,6 +5,7 @@
 import { C, REPO_FILE } from "./config.js";
 import { repoState, sameSlug, touchedRepos } from "./git.js";
 import { basename, pool } from "./lib.js";
+import { Notifications } from "./notifications.js";
 import { PR_MS, RETRY_MS } from "./polling.js";
 import { prDetailsMany, probePRs } from "./prs.js";
 import { handleOf, ticketOfBranch, tracker, trackerOf } from "./tracker.js";
@@ -324,6 +325,7 @@ export class WorkStore {
       prDetailsMany,
       prProbeMany: probePRs,
       touched: touchedRepos,
+      notifications: new Notifications(),
     },
     now = Date.now,
     retryMs = RETRY_MS,
@@ -344,6 +346,16 @@ export class WorkStore {
     // When each PR was last looked up in full (ref -> time), for PR_FULL_MS.
     /** @type {Map<string, number>} */
     this.fullAt = new Map();
+    // When each PR was last looked up or confirmed (ref -> time), and when each
+    // repo's notifications last changed (lowercase slug -> time), as the
+    // notification gate (unchanged) reads them. notifiedSince: when the gate
+    // came on (null: off, so probes decide).
+    /** @type {Map<string, number>} */
+    this.checkedAt = new Map();
+    /** @type {Map<string, number>} */
+    this.notifiedAt = new Map();
+    /** @type {number | null} */
+    this.notifiedSince = null;
     // Bumped by scan; with the caches' versions, says when snapshots go stale.
     this.version = 0;
     /** @type {{ at: string, all: Map<string, WorkItem[]> }} */
@@ -511,16 +523,18 @@ export class WorkStore {
     );
   }
 
-  // The due PRs of `slug` (`items`, as refresh has them) that a probe says are
-  // as they were at their last full lookup: ref -> their details, to keep. Only
-  // quiet PRs qualify (not the active ones of prMaxAge, which are polled as
-  // before), and only within PR_FULL_MS of their last full lookup, since some
-  // changes (checks finishing, a conflict after the base moves) may not move
-  // updatedAt. A failed probe leaves every PR to a full lookup.
+  // The due PRs of `slug` (`items`, as refresh has them) that are as they were
+  // at their last full lookup: ref -> their details, to keep. Only quiet PRs
+  // qualify (not the active ones of prMaxAge, which are polled as before), and
+  // only within PR_FULL_MS of their last full lookup, since some changes
+  // (checks finishing, a conflict after the base moves) may not move updatedAt
+  // and the notifications don't cover every PR (#373). Then, with the
+  // notifications known (notifiedSince), a quiet PR is kept with no call unless
+  // its repo's notifications changed after it was last checked. Otherwise a
+  // probe says. A failed probe leaves every PR to a full lookup.
   /** @param {string} slug @param {{ ref: string, r: string | number, was: any }[]} items @returns {Promise<Map<string, any>>} */
   async unchanged(slug, items) {
     const out = new Map();
-    if (!this.sources.prProbeMany) return out;
     const now = this.now();
     const quiet = items.filter(
       ({ ref, was }) =>
@@ -529,6 +543,16 @@ export class WorkStore {
         now - (this.fullAt.get(ref) ?? -Infinity) < PR_FULL_MS,
     );
     if (!quiet.length) return out;
+    if (this.notifiedSince !== null) {
+      const changedAt = this.notifiedAt.get(slug.toLowerCase()) ?? -Infinity;
+      for (const { ref, was } of quiet) {
+        const checked = this.checkedAt.get(ref) ?? -Infinity;
+        if (checked >= Math.max(changedAt, this.notifiedSince))
+          out.set(ref, was);
+      }
+      return out;
+    }
+    if (!this.sources.prProbeMany) return out;
     /** @type {Map<string | number, any>} */
     let probed;
     try {
@@ -552,6 +576,20 @@ export class WorkStore {
       if (same) out.set(ref, was);
     }
     return out;
+  }
+
+  // What the notifications changed (Notifications.changed, #373): null when that
+  // isn't known, which turns the gate off until it is. Each change is stamped
+  // with the time it was heard, so a PR checked before that is looked up again.
+  /** @param {Set<string> | null} changed */
+  heard(changed) {
+    if (changed === null) {
+      this.notifiedSince = null;
+      return;
+    }
+    const t = this.now();
+    this.notifiedSince ??= t;
+    for (const slug of changed) this.notifiedAt.set(slug, t);
   }
 
   // Looks up what is due (everything, when forced) for `keys` (key ->
@@ -657,6 +695,8 @@ export class WorkStore {
             ...(due.get(slug) ?? []),
             { ref, r, was: this.prs.get(ref)?.value ?? null },
           ]);
+      if (!force && due.size && this.sources.notifications)
+        this.heard(await this.sources.notifications.changed());
       await pool(
         [...due].map(([slug, items]) => async () => {
           const asked = this.now();
@@ -676,8 +716,10 @@ export class WorkStore {
               if (pr instanceof Error) throw pr;
               return pr;
             });
-            if (!isQuiet && entry.state !== "failed")
-              this.fullAt.set(ref, asked);
+            if (entry.state !== "failed") {
+              this.checkedAt.set(ref, asked);
+              if (!isQuiet) this.fullAt.set(ref, asked);
+            }
             onPR?.(ref, was, entry, asked);
           }
         }),

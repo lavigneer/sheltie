@@ -94,6 +94,14 @@ and looked up in full only when its updatedAt changed, or every
 `PR_FULL_MS` regardless. Active PRs (checks running, auto-merge, approved:
 `prMaxAge`) are looked up in full as before.
 
+The Notifications list gates those probes (#373, notifications.js): one
+conditional GET per `X-Poll-Interval` (ETag in `If-None-Match`). On a 304
+(free against the rate limit) a quiet PR makes no call at all; a change
+looks up only the PRs of the repos whose notifications changed, one batched
+query each. The list only covers PRs you're involved in, so `PR_FULL_MS`
+still looks every quiet PR up in full. Until the list is known (first poll,
+or a failed one) probes decide, as above.
+
 ## CI
 
 CI checks that `mods/` is up to date, runs `npm run ci:lint`, ShellCheck and the tests, and runs

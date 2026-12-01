@@ -217,6 +217,59 @@ test("WorkStore: a probe that shows a new updatedAt, or fails, means a full look
   assert.equal(f.calls.pr.length, 3, "a failed probe");
 });
 
+test("WorkStore: a 304 from notifications makes no call; a change looks up only its repo (#373)", async () => {
+  const open = {
+    ...pr(3, "issue-1"),
+    checks: "passed",
+    mergeable: "MERGEABLE",
+    updatedAt: "t1",
+  };
+  const lib = {
+    ...pr(9, "other", "me/lib"),
+    checks: "passed",
+    mergeable: "MERGEABLE",
+    updatedAt: "t1",
+  };
+  const f = fakeStore({
+    prs: { "issue-1": open, 9: lib },
+    linked: { "#1": [{ slug: "me/lib", number: 9 }] },
+  });
+  // The first answer is the baseline (unknown); after it, 304s until a test queues a change.
+  const answers = [null];
+  f.store.sources.notifications = {
+    changed: async () => (answers.length ? answers.shift() : new Set()),
+  };
+  await f.store.scan([repo]);
+  await f.store.refresh(f.keys, { view: true });
+  assert.equal(f.calls.pr.length, 2, "unknown: both PRs looked up in full");
+  // The gate comes on: each PR checked before it does is looked up once more.
+  f.tick(PR_MS + 1);
+  await f.store.refresh(f.keys, { view: true });
+  assert.equal(f.calls.pr.length, 4);
+  f.tick(PR_MS + 1);
+  await f.store.refresh(f.keys, { view: true });
+  assert.equal(f.calls.pr.length, 4, "a 304: no GraphQL call at all");
+  answers.push(new Set(["me/lib"]));
+  f.tick(PR_MS + 1);
+  await f.store.refresh(f.keys, { view: true });
+  assert.deepEqual(
+    f.calls.pr.slice(4).map(([slug]) => slug),
+    ["me/lib"],
+    "a change: one call, for the changed repo",
+  );
+  // The ceiling: PR_FULL_MS after their last full lookups, both are looked up
+  // even on a 304, since notifications don't cover every PR.
+  f.tick(PR_FULL_MS);
+  await f.store.refresh(f.keys, { view: true });
+  assert.deepEqual(
+    f.calls.pr
+      .slice(5)
+      .map(([slug]) => slug)
+      .sort(),
+    ["me/app", "me/lib"],
+  );
+});
+
 test("WorkStore: an active PR, or a forced refresh, is never probed", async () => {
   const pending = {
     ...pr(3, "issue-1"),
